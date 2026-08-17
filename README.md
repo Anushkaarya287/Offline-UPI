@@ -403,3 +403,20 @@ For a college / portfolio project: name the concept honestly as **"mesh-routed d
 ## License
 
 Demo code, no license. Use it however you want for learning.
+
+
+## 🛡️ MeshGuard — Adaptive Node Trust
+
+The demo includes an adaptive reputation layer for mesh/bridge devices.
+
+- Every device starts at **100 trust**.
+- Valid delivery: **+2**.
+- Duplicate delivery: **−5**.
+- Flooding: **−15**.
+- Replay/stale packet: **−20**.
+- Tampered/invalid ciphertext: **−25**.
+- Devices below **20** are automatically **quarantined** and blocked from bridge ingestion.
+- Dashboard API: `/api/security/devices`.
+- Demo attack API: `/api/security/simulate-attack?deviceId=...&type=REPLAY`.
+
+This adds behavioural security to the cryptographic payment layer: a packet can be cryptographically valid while the node carrying it behaves suspiciously.

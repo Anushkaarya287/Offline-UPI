@@ -32,16 +32,24 @@ public class BridgeIngestionService {
     @Autowired private HybridCryptoService crypto;
     @Autowired private IdempotencyService idempotency;
     @Autowired private SettlementService settlement;
+    @Autowired private MeshTrustService trust;
 
     @Value("${upi.mesh.packet-max-age-seconds:86400}")
     private long maxAgeSeconds;
 
     public IngestResult ingest(MeshPacket packet, String bridgeNodeId, int hopCount) {
         try {
+            trust.registerDevice(bridgeNodeId);
+            if (!trust.isAllowed(bridgeNodeId)) {
+                log.warn("SECURITY BLOCK: quarantined bridge {}", bridgeNodeId);
+                return IngestResult.securityBlocked(bridgeNodeId);
+            }
+
             String packetHash = crypto.hashCiphertext(packet.getCiphertext());
 
             // ---- Idempotency gate ----
             if (!idempotency.claim(packetHash)) {
+                trust.recordDuplicate(bridgeNodeId);
                 log.info("DUPLICATE packet {} from bridge {} — dropped",
                         packetHash.substring(0, 12) + "...", bridgeNodeId);
                 return IngestResult.duplicate(packetHash);
@@ -52,6 +60,7 @@ public class BridgeIngestionService {
             try {
                 instruction = crypto.decrypt(packet.getCiphertext());
             } catch (Exception e) {
+                trust.recordTampered(bridgeNodeId);
                 log.warn("Decryption failed for packet {}: {}",
                         packetHash.substring(0, 12) + "...", e.getMessage());
                 return IngestResult.invalid(packetHash, "decryption_failed");
@@ -60,6 +69,7 @@ public class BridgeIngestionService {
             // ---- Freshness check (replay protection) ----
             long ageSeconds = (Instant.now().toEpochMilli() - instruction.getSignedAt()) / 1000;
             if (ageSeconds > maxAgeSeconds) {
+                trust.recordReplay(bridgeNodeId);
                 log.warn("Packet {} too old ({}s), rejected",
                         packetHash.substring(0, 12) + "...", ageSeconds);
                 return IngestResult.invalid(packetHash, "stale_packet");
@@ -70,6 +80,7 @@ public class BridgeIngestionService {
 
             // ---- Settle ----
             Transaction tx = settlement.settle(instruction, packetHash, bridgeNodeId, hopCount);
+            trust.rewardForward(bridgeNodeId);
             return IngestResult.settled(packetHash, tx);
 
         } catch (Exception e) {
@@ -87,6 +98,9 @@ public class BridgeIngestionService {
         }
         public static IngestResult invalid(String hash, String reason) {
             return new IngestResult("INVALID", hash, reason, null);
+        }
+        public static IngestResult securityBlocked(String node) {
+            return new IngestResult("SECURITY_BLOCKED", null, "bridge_quarantined:" + node, null);
         }
     }
 }

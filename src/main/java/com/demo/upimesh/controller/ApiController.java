@@ -30,6 +30,7 @@ public class ApiController {
     @Autowired private AccountRepository accountRepo;
     @Autowired private TransactionRepository txRepo;
     @Autowired private IdempotencyService idempotency;
+    @Autowired private MeshTrustService trust;
 
     // ------------------------------------------------------------------ key
 
@@ -80,6 +81,7 @@ public class ApiController {
     public Map<String, Object> meshState() {
         List<Map<String, Object>> deviceData = new ArrayList<>();
         for (VirtualDevice d : mesh.getDevices()) {
+            trust.registerDevice(d.getDeviceId());
             deviceData.add(Map.of(
                     "deviceId", d.getDeviceId(),
                     "hasInternet", d.hasInternet(),
@@ -142,7 +144,35 @@ public class ApiController {
     public Map<String, Object> meshReset() {
         mesh.resetMesh();
         idempotency.clear();
-        return Map.of("status", "mesh and idempotency cache cleared");
+        trust.reset();
+        return Map.of("status", "mesh, idempotency cache and trust scores cleared");
+    }
+
+    // --------------------------------------------------------- mesh security
+
+    @GetMapping("/security/devices")
+    public Map<String, Object> securityState() {
+        for (VirtualDevice d : mesh.getDevices()) trust.registerDevice(d.getDeviceId());
+        List<Map<String, Object>> data = trust.snapshots().stream().map(d -> Map.<String, Object>of(
+                "deviceId", d.deviceId(), "score", d.score(), "status", d.status(),
+                "threats", d.threats(), "quarantined", d.quarantined(),
+                "lastEvent", d.lastEvent(), "lastUpdated", d.lastUpdated()
+        )).toList();
+        int total = data.size();
+        int average = total == 0 ? 0 : (int) Math.round(data.stream()
+                .mapToInt(d -> (Integer) d.get("score")).average().orElse(0));
+        return Map.of("devices", data, "averageScore", average,
+                "healthy", trust.healthyCount(), "watch", trust.watchCount(),
+                "quarantined", trust.quarantinedCount());
+    }
+
+    @PostMapping("/security/simulate-attack")
+    public Map<String, Object> simulateAttack(
+            @RequestParam String deviceId,
+            @RequestParam(defaultValue = "REPLAY") String type) {
+        MeshTrustService.DeviceTrust d = trust.simulateAttack(deviceId, type);
+        return Map.of("deviceId", d.deviceId(), "score", d.score(),
+                "status", d.status(), "threats", d.threats(), "lastEvent", d.lastEvent());
     }
 
     // -------------------------------------------------------------- bridge
